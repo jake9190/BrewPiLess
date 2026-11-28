@@ -6,7 +6,12 @@ var ErrMsg={
 	6: "Invalid device function id %0",
 	7: "Invalid config for device owner type %0 beer=%1 chamber=%2",
 	8: "Cannot assign device type %0 to hardware %1",
-	9: "Device is onewire but pin %0 is not configured as a onewire bus"
+	9: "Device is onewire but pin %0 is not configured as a onewire bus",
+    11: "Destination device slot is occupied. Choose an empty slot.",
+    12: "Hardware is already assigned to another slot.",
+    13: "Function is already assigned to another slot.",
+    14: "Source device changed. Refresh the device list.",
+    15: "Could not save device configuration."
 };
 var BackupFile = "/device.cfg";
 var Func_ChamberHumSensor=8;
@@ -135,6 +140,8 @@ function cmdfrom(b) {
     c.i = parseInt(div.querySelector("select.slot-select").value);
     c.c = 1;
     c.f = parseInt(div.querySelector("select.device-function").value);
+    c.o = b < installed_list.length ? a.i : -1;
+    if (c.f === 0 && c.o >= 0) c.i = c.o;
     if (c.f >= 9 && c.f <= 15) {
         c.b = 1
     } else {
@@ -142,6 +149,7 @@ function cmdfrom(b) {
     }
     c.h = a.h;
     c.p = a.p;
+    if (typeof a.a !== "undefined") c.a = a.a;
     c.d = div.querySelector("input.device-enabled").checked ? 0 : 1;
     if (c.h == HW_1W_SENSOR) { // onewire temp sensor
         c.a = a.a
@@ -160,9 +168,25 @@ function cmdfrom(b) {
     return c
 }
 
+function deviceError(d) {
+    var msg = ErrMsg[d.logID] || "Device configuration update failed.";
+    if (Array.isArray(d.V)) d.V.forEach(function(value, index) {
+        msg = msg.replace(new RegExp("%" + index, "g"), function() { return String(value); });
+    });
+    alert(msg);
+}
+
 function device_apply(a) {
-    blockscreen("<%= script_setup_updating %>");
     var b = cmdfrom(a);
+    if (!Number.isInteger(b.i) || b.i < 0 || b.i >= 16) {
+        alert("Choose a valid device slot.");
+        return;
+    }
+    if (installed_list.some(function(device) { return device.i === b.i && device.i !== b.o && device.f !== 0; })) {
+        alert(ErrMsg[11]);
+        return;
+    }
+    blockscreen("<%= script_setup_updating %>");
     var c = "U" + JSON.stringify(b);
     console.log(c);
     var tout = setTimeout(function() {
@@ -183,17 +207,8 @@ function device_apply(a) {
         BWF.on("U", null);
         BWF.on("D", null);
         unblockscreen();
-        if(typeof d["logID"] != "undefined"){
-            var msg = ErrMsg[d.logID];
-            if(Array.isArray(d["V"])){
-                d.V.forEach(function(value,index){
-                    msg = msg + "," + value;
-                    re = new RegExp("%" +index,"g");
-                    msg = msg.replace(re, value);
-                });
-                alert(msg);
-            }
-        }else alert("Unknown Error!");
+        deviceError(d);
+        list();
     });
 
     BWF.send(c)
@@ -216,12 +231,9 @@ function backup() {
             p: f.p,
             d: f.d ? 1 : 0
         };
-        if (f.h == HW_1W_SENSOR) {
-            e.a = f.a
-        } else {
-            e.x = f.x
-        }
-        if(f.h == HW_1W_SENSOR || f.h == HW_EXT_SENSOR || c.h == HW_ENV_SENSOR || c.f ==Func_ChamberHumSensor || c.f ==Func_RoomHumSensor) e.j=f.j;
+        ["a", "x", "n", "s", "j"].forEach(function(key) {
+            if (typeof f[key] !== "undefined") e[key] = f[key];
+        });
         c.push(e)
     }
     var b = JSON.stringify(c);
@@ -231,20 +243,48 @@ function backup() {
 }
 
 function restoreJson(b){
-    b.forEach(function(device) {
-        if (typeof device.d === "undefined") device.d = 0;
+    var slots = {};
+    if (!Array.isArray(b) || b.some(function(device) {
+        if (!device || !Number.isInteger(device.i) || device.i < 0 || device.i >= 16 || slots[device.i]) return true;
+        slots[device.i] = true;
+        return false;
+    })) {
+        alert("Invalid device backup or duplicate slots.");
+        return;
+    }
+    if (!b.length) return;
+    b = b.map(function(device) {
+        var copy = Object.assign({}, device);
+        delete copy.o;
+        if (typeof copy.d === "undefined") copy.d = 0;
+        return copy;
     });
     blockscreen("<%= script_setup_restoring %>");
-    var a = 0;
-    BWF.on("U", function(d) {
-        if (++a >= b.length) {
-            BWF.on("U", null);
-            unblockscreen();
-            return
-        }
-        BWF.send("U" + JSON.stringify(b[a]))
+    var a = 0, tout;
+    function finish() {
+        clearTimeout(tout);
+        BWF.on("U", null);
+        BWF.on("D", null);
+        unblockscreen();
+        list();
+    }
+    function send() {
+        clearTimeout(tout);
+        tout = setTimeout(function() {
+            finish();
+            alert("Device restore timed out. Refresh and review the partially restored configuration.");
+        }, 15000);
+        BWF.send("U" + JSON.stringify(b[a]));
+    }
+    BWF.on("U", function() {
+        if (++a >= b.length) finish();
+        else send();
     });
-    BWF.send("U" + JSON.stringify(b[a]))
+    BWF.on("D", function(d) {
+        finish();
+        deviceError(d);
+    });
+    send();
 }
 
 function restore() {

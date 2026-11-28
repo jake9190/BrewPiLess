@@ -46,9 +46,9 @@ class FSEepromAccess
 
 		File file = FileSystem.open(filename, "r");
 		if (file) {
-			file.readBytes(target, size);
+			bool ok = file.readBytes(target, size) == size;
 			file.close();
-			return true;
+			return ok;
 		}
         DBG_PRINTF("read %s error:%u\n",filename,size);
         return false;
@@ -69,8 +69,13 @@ class FSEepromAccess
     
     
     static void loadDeviceDefinition(){
-        if(!readFromFile(File_DeviceDefinition,(char*)&devices,sizeof(devices)))
-            memset((char*)&devices,0,sizeof(devices));
+        if (readFromFile(File_DeviceDefinition, (char*)&devices, sizeof(devices))) return;
+        if (readFromFile(File_DeviceDefinition ".bak", (char*)&devices, sizeof(devices))) {
+            remove(File_DeviceDefinition);
+            FileSystem.rename(File_DeviceDefinition ".bak", File_DeviceDefinition);
+            return;
+        }
+        memset((char*)&devices,0,sizeof(devices));
     }
 public:
     
@@ -92,6 +97,8 @@ public:
         remove(File_ControlSettings);
         remove(File_ControlConstant);
         remove(File_DeviceDefinition);
+        remove(File_DeviceDefinition ".bak");
+        remove(File_DeviceDefinition ".tmp");
         memset((void*) devices,0,sizeof(devices));
     }
 
@@ -124,8 +131,38 @@ public:
         DBG_PRINTF("write device:%d size:%u\n",deviceIndex,size);
         saveDeviceDefinition();
 	}
-    static void saveDeviceDefinition(){
-        writeToFile(File_DeviceDefinition, (const uint8_t*) devices,sizeof(devices));
+    static bool saveDeviceDefinition(){
+        const char* staging = File_DeviceDefinition ".tmp";
+        File file = FileSystem.open(staging, "w");
+        if (!file) return false;
+        bool ok = file.write((const uint8_t*) devices, sizeof(devices)) == sizeof(devices);
+        file.close();
+        if (ok) {
+            ok = FileSystem.rename(staging, File_DeviceDefinition);
+            // SPIFFS cannot rename over an existing file. Keep a recoverable copy.
+            if (!ok && exists(File_DeviceDefinition)) {
+                const char* backup = File_DeviceDefinition ".bak";
+                remove(backup);
+                if (FileSystem.rename(File_DeviceDefinition, backup)) {
+                    ok = FileSystem.rename(staging, File_DeviceDefinition);
+                    if (!ok) FileSystem.rename(backup, File_DeviceDefinition);
+                }
+            }
+        }
+        if (ok) remove(File_DeviceDefinition ".bak");
+        else remove(staging);
+        return ok;
+    }
+    static bool updateDeviceDefinition(uint8_t destination, const DeviceConfig& config, int8_t source){
+        DeviceConfig oldDestination = devices[destination];
+        DeviceConfig oldSource = {};
+        if (source >= 0) oldSource = devices[source];
+        devices[destination] = config;
+        if (source >= 0) memset(&devices[source], 0, sizeof(DeviceConfig));
+        if (saveDeviceDefinition()) return true;
+        devices[destination] = oldDestination;
+        if (source >= 0) devices[source] = oldSource;
+        return false;
     }
 };
 #endif

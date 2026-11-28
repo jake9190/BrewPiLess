@@ -187,15 +187,21 @@ bool EepromManager::fetchDevice(DeviceConfig& config, uint8_t deviceIndex)
 
 bool EepromManager::storeDevice(const DeviceConfig& config, uint8_t deviceIndex)
 {
-	bool ok = (hasSettings() && deviceIndex<EepromFormat::MAX_DEVICES);
+	return updateDevice(config, deviceIndex);
+}
+
+bool EepromManager::updateDevice(const DeviceConfig& config, uint8_t deviceIndex, int8_t sourceIndex)
+{
+	if (!hasSettings() || deviceIndex >= EepromFormat::MAX_DEVICES ||
+		sourceIndex < -1 || sourceIndex >= EepromFormat::MAX_DEVICES) return false;
+	if (sourceIndex == deviceIndex) sourceIndex = -1;
 #if FS_EEPROM
-	if (ok)
-		eepromAccess.writeDeviceDefinition(deviceIndex, config, sizeof(DeviceConfig));
+	return eepromAccess.updateDeviceDefinition(deviceIndex, config, sourceIndex);
 #else
-	if (ok)
-		eepromAccess.writeDeviceDefinition(pointerOffset(devices)+sizeof(DeviceConfig)*deviceIndex, config, sizeof(DeviceConfig));
+	eptr_t destination = pointerOffset(devices) + sizeof(DeviceConfig)*deviceIndex;
+	int source = sourceIndex < 0 ? -1 : pointerOffset(devices) + sizeof(DeviceConfig)*sourceIndex;
+	return eepromAccess.updateDeviceDefinition(destination, config, source);
 #endif
-	return ok;
 }
 
 void fill(int8_t* p, uint8_t size) {

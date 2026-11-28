@@ -73,6 +73,7 @@ public:
 
 	static bool fetchDevice(DeviceConfig& config, uint8_t deviceIndex);
 	static bool storeDevice(const DeviceConfig& config, uint8_t deviceIndex);
+	static bool updateDevice(const DeviceConfig& config, uint8_t deviceIndex, int8_t sourceIndex = -1);
 
 	static uint8_t saveDefaultDevices();
 };

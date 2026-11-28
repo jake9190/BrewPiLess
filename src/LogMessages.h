@@ -29,7 +29,7 @@
 */
 
 /* bump this version number when changing this file and copy the new version to the brewpi-script repository. */
-#define BREWPI_LOG_MESSAGES_VERSION 1
+#define BREWPI_LOG_MESSAGES_VERSION 2
 
 #define MSG(errorID, errorString, ...) errorID
 
@@ -51,6 +51,11 @@ enum errorMessages{
 
 // PiLink.cpp
 	MSG(ERROR_EXPECTED_BRACKET, "Expected { got %c", character),
+	MSG(ERROR_DEVICE_SLOT_OCCUPIED, "Destination device slot is occupied"),
+	MSG(ERROR_DEVICE_HARDWARE_DUPLICATE, "Hardware is already assigned to another slot"),
+	MSG(ERROR_DEVICE_FUNCTION_DUPLICATE, "Function is already assigned to another slot"),
+	MSG(ERROR_DEVICE_SOURCE_STALE, "Source device changed; refresh the device list"),
+	MSG(ERROR_DEVICE_STORAGE_FAILED, "Could not save device configuration"),
 
 }; // END enum errorMessages
 

@@ -73,6 +73,18 @@ public:
 		logWarningIntString(0, sizeof(source), "writeDeviceDefinition called");
 	}
 
+	static bool updateDeviceDefinition(eptr_t destination, const DeviceConfig& config, int source) {
+		DeviceConfig oldDestination, oldSource, empty = {};
+		EEPROM.get(destination, oldDestination);
+		if (source >= 0) EEPROM.get(source, oldSource);
+		EEPROM.put(destination, config);
+		if (source >= 0) EEPROM.put(source, empty);
+		if (EEPROM.commit()) return true;
+		EEPROM.put(destination, oldDestination);
+		if (source >= 0) EEPROM.put(source, oldSource);
+		return false;
+	}
+
 	static void commit(void) {
 		EEPROM.commit();
 	}

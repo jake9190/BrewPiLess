@@ -476,6 +476,8 @@ struct DeviceDefinition {
 	int8_t calibrationAdjust;
 	int8_t hsensorType;
 	DeviceAddress address;
+	int8_t sourceSlot;
+	bool invalidSlot;
 
 	/**
 	 * Lists the first letter of the key name for each attribute.
@@ -515,7 +517,15 @@ void handleDeviceDefinition(const char* key, const char* val, void* pv)
 //	logDebug("deviceDef %s:%s", key, val);
 	// the characters are listed in the same order as the DeviceDefinition struct.
 	int8_t idx = indexOf(DeviceDefinition::ORDER, key[0]);
-	if (key[0]==DEVICE_ATTRIB_ADDRESS)
+	if (key[0]=='i' || key[0]=='o') {
+		char* end;
+		long slot = strtol(val, &end, 10);
+		if (end == val || *end || slot < (key[0]=='o' ? -1 : 0) || slot >= MAX_DEVICE_SLOT)
+			def->invalidSlot = true;
+		else if (key[0]=='o') def->sourceSlot = slot;
+		else def->id = slot;
+	}
+	else if (key[0]==DEVICE_ATTRIB_ADDRESS)
 		parseBytes(def->address, val, 8);
 	else if (key[0]==DEVICE_ATTRIB_CALIBRATEADJUST) {
 		def->calibrationAdjust = fixed4_4(stringToTempDiff(val)>>(TEMP_FIXED_POINT_BITS-CALIBRATION_OFFSET_PRECISION));
@@ -542,13 +552,43 @@ void assignIfSet(int8_t value, uint8_t* target) {
  * Updates the device definition. Only changes that result in a valid device, with no conflicts with other devices
  * are allowed.
  */
+static bool sameDeviceHardware(const DeviceConfig& a, const DeviceConfig& b, bool overlap = false) {
+	if (a.deviceHardware != b.deviceHardware) return false;
+	switch (a.deviceHardware) {
+	case DEVICE_HARDWARE_ENVIRONMENT_TEMP:
+		return (a.hw.pinNr == 0) == (b.hw.pinNr == 0);
+	case DEVICE_HARDWARE_PIN:
+	case DEVICE_HARDWARE_BME280:
+		return a.hw.pinNr == b.hw.pinNr;
+	case DEVICE_HARDWARE_ONEWIRE_TEMP:
+	case DEVICE_HARDWARE_ONEWIRE_2413:
+		if (a.hw.pinNr != b.hw.pinNr) return false;
+#if BREWPI_DS2413
+		if (a.deviceHardware == DEVICE_HARDWARE_ONEWIRE_2413 && a.hw.pio != b.hw.pio) return false;
+#endif
+		return (overlap && (!a.hw.address[0] || !b.hw.address[0])) || memcmp(a.hw.address, b.hw.address, 8) == 0;
+	case DEVICE_HARDWARE_BTHOME_HUMIDITY:
+	case DEVICE_HARDWARE_BTHOME_THERMOMETER:
+	case DEVICE_HARDWARE_RAPT_THERMOMETER:
+		return memcmp(a.hw.address, b.hw.address, 6) == 0;
+	default:
+		return true;
+	}
+}
+
+static bool sameDeviceFunction(const DeviceConfig& a, const DeviceConfig& b) {
+	return a.deviceFunction == b.deviceFunction && a.chamber == b.chamber && a.beer == b.beer;
+}
+
 void DeviceManager::parseDeviceDefinition()
 {
 	static DeviceDefinition dev;
 	fill((int8_t*)&dev, sizeof(dev));
+	dev.sourceSlot = -2;
+	dev.invalidSlot = false;
 
 	piLink.parseJson(&handleDeviceDefinition, &dev);
-	if (dev.id < 0 || dev.id >= MAX_DEVICE_SLOT){			// no device id given, or it's out of range, can't do anything else.
+	if (dev.invalidSlot || dev.id < 0 || dev.id >= MAX_DEVICE_SLOT){			// no device id given, or it's out of range, can't do anything else.
 		logError(ERROR_DEVICE_DEFINITION_UPDATE_SPEC_INVALID);
 		return;
 	}
@@ -557,12 +597,22 @@ void DeviceManager::parseDeviceDefinition()
 	DeviceConfig target = {};
 	DeviceConfig original = {};
 
-	// todo - should ideally check if the eeprom is correctly initialized.
-	if (!eepromManager.fetchDevice(original, dev.id)) {
+	if (dev.sourceSlot >= 0 && dev.deviceFunction == DEVICE_NONE) dev.id = dev.sourceSlot;
+	int8_t source = dev.sourceSlot >= 0 ? dev.sourceSlot : dev.id;
+	DeviceConfig destination = {};
+	if (!eepromManager.fetchDevice(original, source) || !eepromManager.fetchDevice(destination, dev.id)) {
 		logError(ERROR_DEVICE_DEFINITION_UPDATE_SPEC_INVALID);
 		return;
 	}
-	memcpy(&target, &original, sizeof(target));
+	if (dev.sourceSlot >= 0 && original.deviceFunction == DEVICE_NONE) {
+		logError(ERROR_DEVICE_SOURCE_STALE);
+		return;
+	}
+	if ((dev.sourceSlot == -1 || source != dev.id) && destination.deviceFunction != DEVICE_NONE) {
+		logError(ERROR_DEVICE_SLOT_OCCUPIED);
+		return;
+	}
+	if (dev.sourceSlot != -1) memcpy(&target, &original, sizeof(target));
 #ifndef ESP8266_ONE
 	piLink.print("Dev Chamber: %d, Dev Beer: %d, Dev Function: %d, Dev Hardware: %d, Dev PinNr: %d\r\n", dev.chamber, dev.beer, dev.deviceFunction, dev.deviceHardware, dev.pinNr);
 	piLink.print("target Chamber: %d, target Beer: %d, target Function: %d, target Hardware: %d, target PinNr: %d\r\n", target.chamber,
@@ -603,6 +653,12 @@ void DeviceManager::parseDeviceDefinition()
 	//assignIfSet(dev.deactivate, (uint8_t*)&target.hw.deactivate);
 	assignIfSetMacro(dev.deactivate, target.hw.deactivate,bool);
 
+	if (original.deviceFunction != DEVICE_NONE && (target.deviceFunction != DEVICE_NONE || dev.sourceSlot >= 0) &&
+		!sameDeviceHardware(original, target)) {
+		logError(dev.sourceSlot >= 0 ? ERROR_DEVICE_SOURCE_STALE : ERROR_DEVICE_SLOT_OCCUPIED);
+		return;
+	}
+
 	// setting function to none clears all other fields.
 	if (target.deviceFunction==DEVICE_NONE) {
 #ifndef ESP8266_ONE
@@ -611,23 +667,46 @@ void DeviceManager::parseDeviceDefinition()
 		clear((uint8_t*)&target, sizeof(target));
 	}
 
-	bool valid = isDeviceValid(target, original, dev.id);
-	DeviceConfig* print = &original;
-	if (valid) {
-		print = &target;
-		// remove the device associated with the previous function
-		uninstallDevice(original);
-		// also remove any existing device for the new function, since install overwrites any existing definition.
-		uninstallDevice(target);
-		installDevice(target);
-		eepromManager.storeDevice(target, dev.id);
-	}
-	else {
+	if (!isDeviceValid(target, original, dev.id)) {
 		logError(ERROR_DEVICE_DEFINITION_UPDATE_SPEC_INVALID);
+		return;
 	}
+	for (uint8_t i = 0; target.deviceFunction != DEVICE_NONE && i < MAX_DEVICE_SLOT; ++i) {
+		if (i == source || i == dev.id) continue;
+		DeviceConfig other = {};
+		if (!eepromManager.fetchDevice(other, i)) {
+			logError(ERROR_DEVICE_DEFINITION_UPDATE_SPEC_INVALID);
+			return;
+		}
+		if (other.deviceFunction == DEVICE_NONE) continue;
+		if (sameDeviceHardware(target, other, true)) {
+			logError(ERROR_DEVICE_HARDWARE_DUPLICATE);
+			return;
+		}
+		if (sameDeviceFunction(target, other)) {
+			logError(ERROR_DEVICE_FUNCTION_DUPLICATE);
+			return;
+		}
+	}
+	if (!eepromManager.updateDevice(target, dev.id, source != dev.id ? source : -1)) {
+		logError(ERROR_DEVICE_STORAGE_FAILED);
+		return;
+	}
+	uninstallDevice(original);
+	uninstallDevice(target);
+	// Removing a pre-existing duplicate must not deactivate its surviving definition.
+	for (uint8_t i = 0; original.deviceFunction != DEVICE_NONE && i < MAX_DEVICE_SLOT; ++i) {
+		DeviceConfig other = {};
+		if (i != dev.id && eepromManager.fetchDevice(other, i) &&
+			other.deviceFunction != DEVICE_NONE && sameDeviceFunction(original, other)) {
+			uninstallDevice(other);
+			installDevice(other);
+		}
+	}
+	installDevice(target);
 	piLink.printResponse('U');
 	deviceManager.beginDeviceOutput();
-	deviceManager.printDevice(dev.id, *print, NULL);
+	deviceManager.printDevice(dev.id, target, NULL);
 	piLink.printNewLine();
 }
 
